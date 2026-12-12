@@ -54,6 +54,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
     id     = "cleanup-old-artifacts"
     status = "Enabled"
 
+    filter {}
+
     expiration {
       days = 60
     }

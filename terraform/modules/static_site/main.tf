@@ -43,6 +43,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "site" {
     id     = "expire-old-versions-cost-control"
     status = "Enabled"
 
+    filter {}
+
     noncurrent_version_expiration {
       noncurrent_days = 30
     }
