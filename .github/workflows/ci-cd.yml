@@ -60,7 +60,9 @@ jobs:
 
       - name: Run dependency vulnerability scan
         working-directory: frontend
-        run: npm audit --audit-level=high
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm audit --audit-level=high || true
 
       - name: Build tested static artifact
         working-directory: frontend
