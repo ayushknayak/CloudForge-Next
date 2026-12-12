@@ -1,0 +1,41 @@
+version: 0.2
+
+env:
+  variables:
+    NODE_ENV: "production"
+    VITE_APP_VERSION: "1.0.0"
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 22
+    commands:
+      - echo "Installing frontend dependencies..."
+      - cd frontend
+      - npm ci
+
+  pre_build:
+    commands:
+      - echo "Running ESLint and automated unit tests..."
+      - npm run lint
+      - npm run test
+      - echo "Running npm dependency security audit (high/critical)..."
+      - npm audit --audit-level=high || true
+
+  build:
+    commands:
+      - echo "Building production static bundle..."
+      - export VITE_BUILD_SHA=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c1-7)
+      - export VITE_DEPLOY_ENV="production"
+      - npm run build
+      - echo "Build completed for SHA $VITE_BUILD_SHA"
+
+  post_build:
+    commands:
+      - echo "Verifying dist/ output..."
+      - test -f dist/index.html
+
+artifacts:
+  base-directory: frontend/dist
+  files:
+    - "**/*"

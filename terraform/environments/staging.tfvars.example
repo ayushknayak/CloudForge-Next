@@ -1,0 +1,5 @@
+# Environment-specific configuration for Staging-only testing
+aws_region        = "ap-south-1"
+project_prefix    = "cloudforge-next"
+enable_cloudfront = false
+enable_aws_cicd   = false

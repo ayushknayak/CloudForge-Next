@@ -1,0 +1,185 @@
+name: CloudForge Next CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  pages: write
+  deployments: write
+
+concurrency:
+  group: "cloudforge-next-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  build-and-test:
+    name: Build, Lint, Test & Security Scan
+    runs-on: ubuntu-latest
+    outputs:
+      version_tag: ${{ steps.meta.outputs.version_tag }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set release metadata
+        id: meta
+        run: |
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          APP_VER=$(node -p "require('./frontend/package.json').version")
+          VERSION_TAG="v${APP_VER}-${SHORT_SHA}"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run ESLint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Run Vitest unit tests
+        working-directory: frontend
+        run: npm run test
+
+      - name: Run dependency vulnerability scan
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
+      - name: Build tested static artifact
+        working-directory: frontend
+        env:
+          VITE_APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          VITE_BUILD_SHA: ${{ steps.meta.outputs.short_sha }}
+          VITE_DEPLOY_ENV: "ci-verified"
+        run: npm run build
+
+      - name: Package versioned release tarball
+        run: |
+          mkdir -p release
+          tar -czf "release/cloudforge-next-${{ steps.meta.outputs.version_tag }}.tar.gz" -C frontend/dist .
+          ls -lh release/
+
+      - name: Upload tested build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudforge-next-dist
+          path: |
+            frontend/dist/
+            release/
+          retention-days: 30
+
+  deploy-staging:
+    name: Deploy to Staging
+    needs: build-and-test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+
+    steps:
+      - name: Download tested build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cloudforge-next-dist
+          path: artifact
+
+      - name: Verify artifact integrity
+        run: |
+          test -f artifact/frontend/dist/index.html
+          echo "Verified artifact for ${{ needs.build-and-test.outputs.version_tag }}"
+
+      - name: Configure AWS OIDC credentials (if configured)
+        if: ${{ vars.AWS_OIDC_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Archive versioned artifact & sync to Staging S3 (if configured)
+        if: ${{ vars.AWS_OIDC_ROLE_ARN != '' && vars.S3_STAGING_BUCKET != '' }}
+        run: |
+          aws s3 cp "artifact/release/cloudforge-next-${{ needs.build-and-test.outputs.version_tag }}.tar.gz" \
+            "s3://${{ vars.S3_ARTIFACTS_BUCKET }}/releases/cloudforge-next-${{ needs.build-and-test.outputs.version_tag }}.tar.gz"
+          aws s3 sync artifact/frontend/dist "s3://${{ vars.S3_STAGING_BUCKET }}" --delete
+          aws cloudwatch put-metric-data \
+            --namespace "CloudForgeNext/CICD" \
+            --metric-name "DeploymentSuccesses" \
+            --value 1 \
+            --dimensions Environment=staging || true
+
+      - name: Staging deployment summary
+        run: |
+          echo "Staging deployment completed for ${{ needs.build-and-test.outputs.version_tag }}." >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-production:
+    name: Deploy to Production (Manual Approval Gate)
+    needs: [build-and-test, deploy-staging]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Download exact tested build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cloudforge-next-dist
+          path: artifact
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: artifact/frontend/dist
+
+      - name: Deploy to GitHub Pages (HTTPS Fallback Hosting)
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Configure AWS OIDC credentials (if configured)
+        if: ${{ vars.AWS_OIDC_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Sync to Production S3 & invalidate CloudFront (if configured)
+        if: ${{ vars.AWS_OIDC_ROLE_ARN != '' && vars.S3_PRODUCTION_BUCKET != '' }}
+        run: |
+          aws s3 sync artifact/frontend/dist "s3://${{ vars.S3_PRODUCTION_BUCKET }}" --delete
+          if [ -n "${{ vars.CLOUDFRONT_PROD_DIST_ID }}" ]; then
+            aws cloudfront create-invalidation \
+              --distribution-id "${{ vars.CLOUDFRONT_PROD_DIST_ID }}" \
+              --paths "/*"
+          fi
+          aws cloudwatch put-metric-data \
+            --namespace "CloudForgeNext/CICD" \
+            --metric-name "DeploymentSuccesses" \
+            --value 1 \
+            --dimensions Environment=production || true
+
+      - name: Verify live HTTPS deployment
+        if: ${{ steps.deployment.outputs.page_url != '' }}
+        run: |
+          curl -fsSL "${{ steps.deployment.outputs.page_url }}" | grep -q "Department of Information Technology"
+          echo "Live HTTPS verification passed at ${{ steps.deployment.outputs.page_url }}"

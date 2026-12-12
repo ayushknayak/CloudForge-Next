@@ -1,0 +1,89 @@
+name: Rollback Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: "Target environment to roll back"
+        required: true
+        default: "production"
+        type: choice
+        options:
+          - staging
+          - production
+      release_tag:
+        description: "Previous release version tag (e.g., v1.0.0-abc1234) or git commit SHA"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+  pages: write
+  deployments: write
+
+jobs:
+  rollback:
+    name: Rollback ${{ inputs.target_environment }} to ${{ inputs.release_tag }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.target_environment }}
+
+    steps:
+      - name: Checkout target revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Rebuild verified rollback revision
+        working-directory: frontend
+        env:
+          VITE_APP_VERSION: "rollback-${{ inputs.release_tag }}"
+          VITE_DEPLOY_ENV: "${{ inputs.target_environment }}"
+          VITE_BUILD_SHA: ${{ inputs.release_tag }}
+        run: |
+          npm ci
+          npm run test
+          npm run build
+
+      - name: Deploy rollback to GitHub Pages (when target is production)
+        if: ${{ inputs.target_environment == 'production' }}
+        uses: actions/configure-pages@v5
+
+      - name: Upload rollback Pages artifact
+        if: ${{ inputs.target_environment == 'production' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+      - name: Publish rollback to GitHub Pages
+        if: ${{ inputs.target_environment == 'production' }}
+        uses: actions/deploy-pages@v4
+
+      - name: Configure AWS OIDC credentials (if configured)
+        if: ${{ vars.AWS_OIDC_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Sync rollback to AWS S3 (if configured)
+        if: ${{ vars.AWS_OIDC_ROLE_ARN != '' }}
+        run: |
+          BUCKET=""
+          if [ "${{ inputs.target_environment }}" = "staging" ]; then
+            BUCKET="${{ vars.S3_STAGING_BUCKET }}"
+          else
+            BUCKET="${{ vars.S3_PRODUCTION_BUCKET }}"
+          fi
+          if [ -n "$BUCKET" ]; then
+            aws s3 sync frontend/dist "s3://${BUCKET}" --delete
+          fi
+          echo "Rollback to ${{ inputs.release_tag }} completed for ${{ inputs.target_environment }}." >> "$GITHUB_STEP_SUMMARY"

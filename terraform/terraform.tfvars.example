@@ -1,0 +1,17 @@
+aws_region     = "ap-south-1"
+project_prefix = "cloudforge-next"
+owner_tag      = "IT-Dept-Team"
+github_repo    = "your-github-username/CloudForge-Next"
+github_branch  = "main"
+
+# Optional SNS alert email (requires clicking confirmation link in email)
+alert_email = ""
+
+# Set false if your AWS account already has token.actions.githubusercontent.com OIDC provider
+enable_oidc_provider       = true
+existing_oidc_provider_arn = ""
+
+# Account-gated AWS services (enable only after AWS support lifts restrictions)
+enable_cloudfront    = false
+enable_aws_cicd      = false
+enable_custom_domain = false

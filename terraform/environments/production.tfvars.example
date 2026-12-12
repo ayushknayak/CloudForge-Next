@@ -1,0 +1,6 @@
+# Environment-specific configuration for Full Production (when AWS quotas/verification are active)
+aws_region           = "ap-south-1"
+project_prefix       = "cloudforge-next"
+enable_cloudfront    = true
+enable_aws_cicd      = true
+enable_custom_domain = false
